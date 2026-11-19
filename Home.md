@@ -1,52 +1,49 @@
-# AIO DevBox Wiki / AIO 开发沙箱 Wiki
+# AIO DevBox Wiki
 
-欢迎来到 AIO DevBox 的项目 Wiki。这里是文档的主入口,内容与仓库内的
-`docs/wiki/` 目录保持同步(由 GitHub Action 自动发布)。
+欢迎来到 AIO DevBox 的项目 Wiki。这里与仓库内的 `docs/wiki/` 目录保持同步
+（由 GitHub Action 自动发布）。
 
-**AIO devbox** 是一个 Docker + WebUI 的个人开发沙箱,受
-[agent-infra/sandbox](https://github.com/agent-infra/sandbox) 启发:一条
-`docker compose up` 拉起 Caddy 网关和若干可插拔服务容器,浏览器里呈现一个
-带可折叠侧边栏按钮的工作区——浏览器版 VSCode、VNC 里的 Chromium、终端、
-按需打开的 AI agent TUI,以及构建期场景预置的工具链,并支持离线分发。
+**AIO DevBox** 是一个 Docker + WebUI 的个人开发沙箱，受
+[agent-infra/sandbox](https://github.com/agent-infra/sandbox) 启发：一个
+mgr 控制面管理任意多个沙箱，浏览器里创建沙箱、拼工作区，并给四个 AI agent
+（Claude Code / Codex / Pi / OpenCode）提供统一的模型供应商、MCP 与 Skills
+配置中心。工具链是构建期场景预设，整套支持离线分发。
 
-- 主仓库:<https://github.com/Zhruoshui/aio-devbox>
-- 快速上手请看仓库根目录的 README([English](https://github.com/Zhruoshui/aio-devbox/blob/main/README.md) ·
-  [中文](https://github.com/Zhruoshui/aio-devbox/blob/main/README.zh-CN.md))
+- 主仓库：<https://github.com/Zhruoshui/aio-devbox>
+- [README](https://github.com/Zhruoshui/aio-devbox/blob/main/README.md)
+  是功能总览与快速开始；**具体使用细节都在这里的各页**
 
 ## 页面导航
 
-- [架构总览](Architecture) —— 容器拓扑、镜像派生、网络与卷
-- [场景配置](Scenarios) —— 分层模型、mise 场景、向导勾选、版本化运行时
-- [离线分发](Offline-Bundle) —— `make save` / `make load` 与离线补装工具
-- [常见问题](FAQ) —— 安装、启动、排错
+**上手**
+
+- [快速上手](Quick-Start) —— 从零到四 agent 跑通（含配置实例）
+- [架构总览](Architecture) —— mgr 控制面、每沙箱栈、镜像链与网络
+
+**功能指南**
+
+- [沙箱指南](Sandbox-Guide) —— 创建向导 / 编辑 / 启停删 / 纳管 / 工作区
+- [Agent 配置](Agent-Config) —— 供应商管理（切换式 / 增量式）、供应商库
+- [MCP 指南](MCP-Guide) —— 四客户端矩阵、发现市场、健康检查
+- [Skills 指南](Skills-Guide) —— 四列联动矩阵、ZIP / 市场安装、备份恢复
+- [工具商店](Tool-Store) —— L5 自选工具货架
+- [用量统计](Usage) · [主题](Themes)
+
+**运维**
+
+- [场景配置](Scenarios) —— L1–L5 分层、版本化运行时、向导勾选
+- [离线分发](Offline-Bundle) —— `make save` / `make load` 与离线补装
+- [常见问题](FAQ) —— 高频坑与排错
 
 ## 三分钟速览
 
 ```sh
-make up                              # 起网关 + 工作区(app)
-make up PROFILES="code-server vnc"   # 需要浏览器 IDE / Chromium 时
-# 打开 http://localhost:8080(无认证,面向本机/受信内网)
-# 入口端口可在 .env 用 AIO_GATEWAY_PORT 修改(默认 8080)
+make mgr-up                                   # 控制面：总网关 + mgr-api + mgr-web
+echo "127.0.0.1 mgr.localhost" | sudo tee -a /etc/hosts
+# 打开 http://mgr.localhost/ → 新建沙箱（四步向导，首次组合构建镜像）
+# → 列表「进入工作区」：终端 / code-server
+# → 左侧「Agent 配置」：配供应商、MCP/Skills 矩阵按客户端启用
 ```
 
-- 侧边栏按钮分三类(`web` / `agent` / `page`),全部自动探测,**没有死面板**;
-- 工具链不写各容器的 Dockerfile,而是在 `scenarios/` 里声明**场景**,
-  在 mgr-web 向导里勾选后由 `make build` 烘进共享的 `sandbox-base` 镜像;
-- 工作区是挂在 `/root` 的命名卷,项目 / 配置 / `~/.local/bin` 工具扛过重建;
-- 联网机 `make save` 打包,离线机 `make load` 恢复,断网也能跑。
-
-## 多沙箱管理(sandbox-mgr)
-
-要同时跑多个沙箱、统一创建/启停/模型配置,用独立的 mgr 控制面栈:
-
-```sh
-make mgr-up      # 启 mgr 栈,打开 http://mgr.localhost/ 管理界面
-make mgr-down    # 停掉
-```
-
-每个沙箱经 `http://sbx-<name>.mgr.localhost/` 独立访问(工作台)与
-`http://sbx-<name>-piweb.mgr.localhost/`(pi-web);现有单沙箱栈可在 mgr-web
-「导入现有栈」向导里登记纳管。详见 README 的「多沙箱管理(sandbox-mgr)」一节。
-
-**安全边界**:本系统(网关与 mgr 总网关)全面无认证,面向单用户本机/受信内网;
-不要暴露到公网,远程使用自行加 VPN / 认证反代。
+单沙箱裸跑形态（不经 mgr）：`make up PROFILES="code-server vnc"` →
+`http://localhost:8080`。

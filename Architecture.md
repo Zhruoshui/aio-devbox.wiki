@@ -1,84 +1,74 @@
-# 架构总览 / Architecture
+# 架构总览
 
 [← 返回首页](Home)
 
-本页描述 AIO devbox 的整体架构:各容器的职责与拓扑关系、共享基础镜像的
-派生结构、网络命名空间与端口约定、工作区卷的数据持久化方式。
+双层结构：**mgr 控制面**（一个）+ **沙箱栈**（每沙箱一套）。另有不经 mgr 的
+单栈裸跑形态（`make up`），其容器拓扑即沙箱栈本身。
 
-## 容器拓扑
+## mgr 控制面（`aio-mgr` compose 项目，`make mgr-up`）
 
-一条 `make up` 拉起的核心栈(`docker-compose.yml`):
+| 容器 | 职责 |
+|---|---|
+| `gateway`（caddy:2，发布宿主 `:80`） | 按 Host 头路由 `*.mgr.localhost`：`mgr.localhost` → mgr-web；`sbx-<name>.mgr.localhost` → 对应沙箱；`sbx-<name>-piweb.mgr.localhost` → pi Web |
+| `mgr-api`（Rust axum，:8089） | 沙箱生命周期 API + mgr-web 静态托管 + 代理到各沙箱 app。状态在 `mgr-data/`（SQLite + 每沙箱 `instances/sbx-<name>/compose.yml` 生成物）。挂 `/var/run/docker.sock` |
+
+mgr-web（React SPA）是**唯一管理界面**：沙箱列表/创建向导/编辑、golden-layout
+工作区（多沙箱 pane 混排）、**Agent 配置中心**（供应商/MCP/Skills/用量）、
+工具商店、镜像管理。
+
+浏览器解析 `*.mgr.localhost` 需 hosts 条目指向宿主。
+
+## 沙箱栈（mgr 生成，或 `make up` 裸跑）
 
 | 容器 | 镜像 | 职责 | 启动条件 |
 |---|---|---|---|
-| `gateway` | `caddy:2` | 反向代理(无认证),唯一对外端口 `8080`(默认,`.env` 可配 `AIO_GATEWAY_PORT`) | 总是 |
-| `app` | `sandbox-app`(Rust axum + React SPA) | 工作区后端:按钮清单 manifest、pty 桥、`/preview/<port>` 反代、pi-web 自启 | 总是 |
-| `code-server` | `sandbox-code-server` | 浏览器版 VSCode,监听 8200 | profile `code-server` |
-| `vnc` | `sandbox-vnc`(Debian slim + Chromium + noVNC) | 浏览器内 Chromium,监听 6080 | profile `vnc` |
-| `base` | `sandbox-base` | 不是运行容器——只是 `make build` 的构建入口 | profile `build` |
+| `app` | `sandbox-app-<hash>` | 沙箱后端：pty 终端桥、`/preview/<port>` dev server 反代、agent-assets 投影引擎（MCP/Skills 落盘）、模型配置渲染、pi-web 自启 :30141 | 总是 |
+| `code-server` | `sandbox-code-server-<hash>` | 浏览器 VSCode（:8200） | 服务勾选 |
+| `vnc` | `sandbox-vnc` | Xvnc + Chromium + noVNC（:6080），与场景解耦（`FROM debian:bookworm-slim`） | 服务勾选 |
 
-`code-server` 与 `vnc` 都要用 `make up PROFILES="code-server vnc"`(单开关
-`make up PROFILES=code-server` 亦可)显式拉起:容器没跑,
-UI 侧的 TCP 探测就探不到,按钮自动隐藏——**不存在死面板**。
+mgr 形态下沙箱**不发布任何宿主端口**——一切经 mgr 网关子域名路由。
 
-## 镜像派生关系
+## 镜像链与 env_hash
 
 ```
-Dockerfile.base.head          ┐
-scenarios/*/fragment.Dockerfile ─→ aio-config gen ─→ Dockerfile.base ─→ sandbox-base
-Dockerfile.base.tail          ┘
-                                                    ├─→ sandbox-app         (FROM sandbox-base,多阶段 + web-builder)
-                                                    └─→ sandbox-code-server (FROM sandbox-base)
-sandbox-vnc                                            (FROM debian:bookworm-slim,刻意解耦:纯浏览器面,不背开发工具链)
+Dockerfile.base.head            ┐
+scenarios/*/fragment.Dockerfile ─→ aio-config gen ─→ Dockerfile.base ─→ sandbox-base-<hash>
+usertools/*/fragment(勾选)       ┘                                  ├─→ sandbox-app-<hash>
+                                                                    └─→ sandbox-code-server-<hash>
 ```
 
-- 场景烘进 `sandbox-base` 后,app / code-server 自动继承;vnc 与场景变更
-  **互不触发重建**。
-- 想改工具链不需要动任何服务 Dockerfile——加/改场景后 `make build` 即可
-  (见 [场景配置](Scenarios))。
-- ⚠️ `docker compose up --build` 对**运行中**的服务不会重建:改了 Dockerfile
-  后要显式 `make build` + `docker compose up -d --force-recreate <service>`。
+- `env_hash` = 组装后 Dockerfile.base 字节的 sha256 → 同场景组合同镜像秒级
+  复用，新组合才构建（见[场景配置](Scenarios)）
+- ⚠️ hash 只钉 **Dockerfile 文本**——被 `COPY` 的上下文文件（如 pi 扩展清单）
+  或 app 源码变化不会改变 hash；此时需停沙箱删对应镜像链再 PUT/重建强制
+- ⚠️ `docker compose up --build` 对运行中的服务不重建：改 Dockerfile 后显式
+  build + `--force-recreate`
 
-## 共享网络命名空间与端口约定
+## 共享网络命名空间与端口
 
-`code-server` 和 `vnc` 都用 `network_mode: "service:app"` 与 app 共享网络栈
-(loopback + 端口空间都是 app 的):
+`code-server` 与 `vnc` 用 `network_mode: "service:app"` 加入 app 网络栈：
 
-- 侧车容器在 sandbox-net 上没有自己的 DNS 名,统一以 `app:PORT` 被访问
-  (manifest 靠 TCP 探测 `app:8200` / `app:6080` 决定按钮显隐);
-- 三方共享 loopback,所以 workbench 终端、code-server 终端、Chromium 看到的
-  `localhost:PORT` 是**同一个端口空间**——dev server 任意一侧起、任意一侧
-  预览,Chromium 的 HTTPS-first 强制升级对 loopback 豁免;
-- 保留端口:`8088`(app)、`8200`(code-server)、`6080`(noVNC)、
-  `5900`(VNC raw)、`30141`(pi-web,宿主侧可经 `PI_WEB_HOST_PORT` 改发)。
-
-⚠️ **不要单独 `docker restart aio-app-1`**:docker 会重建 app 的网络命名空间,
-单独重启后侧车还指向死掉的旧 netns,网络全断。恢复方式 = 一起重启侧车;
-日常操作走 `make restart` / `make up`。
+- 侧车无独立 DNS 名，统一 `app:PORT`；三方共享 loopback——任一终端起的
+  dev server，另一侧 `localhost:<port>` 直达（Chromium HTTPS-first 对
+  loopback 豁免）
+- 共享栈保留端口：`8088`（app）、`8200`（code-server）、`6080`（noVNC）、
+  `5900`（Xvnc）、`30141`（pi-web）——dev server 避开
+- ⚠️ 不要单独 `docker restart` app 容器：netns 被重建而侧车还指向旧栈，
+  网络全断——恢复 = 重启侧车；日常走 mgr 界面的重启
 
 ## 工作区卷与数据存活
 
-命名卷 `workspace` 挂在所有业务容器的 `/root`:
+命名卷挂在所有业务容器 `/root`：
 
-- **扛过重建**(`down` / `up` / recreate):项目、配置、`~/.local/bin` 工具、
-  Chromium profile、code-server 用户设置、pi 登记数据都在卷上;
-- **卷遮盖铁律**:镜像里凡是烘在 `/root` 下的东西都会被卷盖掉而失效。所以
-  所有场景一律装**系统路径**(`/opt`、`/usr/local`、`/etc/profile.d`);
-- 容器**可写层**的运行时改动(不在卷上的)recreate 即丢——运行时试装工具
-  只当试用,要留就进场景或 `~/.local/bin`。
+- **扛过重建**（recreate/换镜像）：项目、配置、`~/.local/bin`、运行时
+  `mise use -g` 装的工具、agent 配置与 pi 扩展登记全在卷上
+- **卷遮盖铁律**：镜像烘在 `/root` 下的内容会被卷盖掉——场景一律装系统路径
+  （`/opt`、`/usr/local`、`/etc/profile.d`）
+- 容器可写层（卷外）改动 recreate 即丢
 
-## 网关与反向代理路径
+## 安全边界
 
-Caddy(Caddyfile 挂载进 gateway)**无认证**(安全边界见 FAQ),按序匹配:
+全系统**无认证**（网关直暴露），信任边界 = 宿主机；面向本机/受信内网，勿暴露
+公网。
 
-| 路径 | 后端 | 说明 |
-|---|---|---|
-| `/code-server/*` | `app:8200` | `handle_path` 剥前缀;code-server 全相对资源 URL,天然兼容子路径 |
-| `/vnc/*` | `app:6080` | `handle_path` 剥前缀;noVNC 的 WebSocket 路径需 `path=vnc/websockify` 特判 |
-| 其余(catch-all) | `app:8088` | React 工作区 SPA + axum API |
-
-pi-web 因 Next.js 根绝对资源路径走不了子路径,不进网关,由 compose 把
-`30141` 直接发布到宿主(可用 `PI_WEB_HOST_PORT` 换端口)。
-
-[场景配置](Scenarios) 展开工具链预置的完整工作流,离线运行见
-[离线分发](Offline-Bundle),部署中的具体坑见 [常见问题](FAQ)。
+[场景配置](Scenarios) · [离线分发](Offline-Bundle) · [常见问题](FAQ)

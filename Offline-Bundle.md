@@ -1,4 +1,4 @@
-# 离线分发 / Offline-Bundle
+# 离线分发
 
 [← 返回首页](Home)
 
@@ -65,12 +65,33 @@ shell-utils / fonts…,pi / pi-web 为 always_on 基线已含)。镜像有
 
 ## pi 场景的首次启动登记
 
-`pi` 场景(always_on,任何变体都烘)把 agent 二进制和扩展烘进镜像
-(`/opt/pi-extensions`),但登记数据在卷上的 `~/.pi`。**离线首次使用**在终端跑一次:
+`pi` 场景把 agent 二进制和扩展烘进镜像(`/opt/pi-extensions`,清单见
+[场景配置](Scenarios)),但登记数据在卷上的 `~/.pi`。**离线首次使用**在终端跑一次:
 
 ```sh
-aio-pi-extensions         # 把烘好的扩展离线登记进 ~/.pi(卷),之后扛重建
+aio-pi-extensions         # 把烘好的扩展离线登记进 ~/.pi(卷),之后扛重建(幂等)
 ```
+
+## mgr 形态的离线化
+
+mgr 控制面与沙箱镜像是两条独立的离线线:
+
+```sh
+# 联网机:控制面镜像 + 各沙箱镜像链(按需枚举)
+docker save aio-mgr $(docker images --format '{{.Repository}}' | grep '^sandbox-' | sort -u) \
+  - aio-offline-bundle/all-images.tar
+# 离线机
+docker load -i aio-offline-bundle/all-images.tar
+make mgr-up        # mgr-data/ 不在镜像里,按需随 bundle 一起拷贝(含 instances/ 与 SQLite)
+```
+
+- 沙箱镜像按 `env_hash` 复用:离线机创建相同场景组合的沙箱直接命中已 load 的
+  镜像,零构建
+- 发现市场快照在仓库 `market/*.json`——随代码分发,离线可用;更新快照 = 联网机
+  替换文件(快照加载有进程内缓存,替换后重启 mgr-api)
+- 离线机改场景组合 = 新 hash = 需要联网机构建后重新 save/load(hash 只钉
+  Dockerfile 文本,详见 [架构总览](Architecture) 的坑)
 
 打包依赖的镜像构建方式见 [架构总览](Architecture) 与 [场景配置](Scenarios);
 离线环境的常见坑见 [常见问题](FAQ)。
+

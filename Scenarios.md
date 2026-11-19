@@ -1,4 +1,4 @@
-# 场景配置 / Scenarios
+# 场景配置
 
 [← 返回首页](Home)
 
@@ -48,6 +48,13 @@
 | `opencode` `claude-code` `codex` | L4 | — | 各一个版本 | mise 派 AI agent CLI。场景 `claude-code` 装出的二进制是 **`claude`** |
 | `pi` | L4 | — | — | pi coding agent,**由 mise 管理**(`pi@0.84.2`,版本钉定以匹配 agent-browser 插件基线);扩展烘 `/opt/pi-extensions`,终端跑一次 `aio-pi-extensions` 离线登记。UI 落位在创建向导**服务区**(与 pi-web 级联) |
 | `pi-web` | L4 | — | — | pi 的 Web UI(npm 全局);app entrypoint 自启 `:30141`,iframe 内嵌、端口直发。与 `pi` 同处服务区 |
+| `codex` 附带 | L4 | — | — | 随场景烘 `/etc/profile.d/aio-codex-auth.sh`:login shell 自动从 `~/.codex/auth.json` 导出 `AIO_CODEX_API_KEY`(供 config.toml 的 `env_key`),供应商切换即生效 |
+| pi 扩展清单 | L4 | — | — | `scenarios/pi/pi-packages/package.json` 的 dependencies 即烘焙清单(`npm install --omit=dev` → `/opt/pi-extensions`):pi-subagents / pi-lens / pi-agent-browser-native / rpiv-todo / rpiv-ask-user-question / **pi-mcp-extension**(pi 的 MCP 消费者)。运行时 `aio-pi-extensions` 零网络登记(幂等,每卷一次)。增删依赖 = 改清单 + 重建 + 跑一次登记脚本 |
+
+勾选界面（mgr 创建向导第 3 步）：
+
+![创建向导场景步](assets/feat-create-wizard.png)
+
 
 > **注**:`pi` / `pi-web` 自 S1(09-10)起已**不是** `always_on`,而是普通可选
 > 场景——mgr 创建向导的服务开关即它们的 UI,开关状态经 `normalize_services`
